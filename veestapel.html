@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Veestapel per gemeente — Nederland</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+  #map { width: 100%; height: 100%; min-height: 480px; }
+  .map-title, .metric-control {
+    background: rgba(255,255,255,0.92);
+    padding: 10px 14px;
+    border-radius: 4px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+  }
+  .map-title { max-width: 280px; }
+  .map-title h1 { font-size: 16px; margin: 0 0 2px 0; }
+  .map-title p { font-size: 12px; margin: 0; color: #333; }
+  .metric-control select { font-size: 13px; padding: 4px; }
+  .legend {
+    background: rgba(255,255,255,0.92);
+    padding: 10px 12px;
+    border-radius: 4px;
+    box-shadow: 0 1px 4px rgba(0,0,0,0.3);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .legend h4 { margin: 0 0 6px 0; font-size: 12px; }
+  .legend .swatch { display: inline-block; width: 14px; height: 14px; margin-right: 6px; vertical-align: middle; border: 1px solid rgba(0,0,0,0.25); }
+  .popup-table { font-size: 12px; }
+  .popup-table b { display: inline-block; min-width: 110px; }
+  .source-credit {
+    position: absolute; bottom: 4px; right: 6px; z-index: 1000;
+    font-size: 10px; color: #555; background: rgba(255,255,255,0.7);
+    padding: 2px 6px; border-radius: 3px;
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="source-credit">Bron: CBS Landbouwtelling 2024 &middot; CBS Bevolkingsaantallen 2024</div>
+
+<script>
+const bounds = [[50.6755444, 3.0465004], [53.6109579, 7.2734959]];
+const map = L.map('map', { zoomControl: true }).fitBounds(bounds);
+
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 18,
+  attribution: '&copy; OpenStreetMap-bijdragers'
+}).addTo(map);
+
+const titleControl = L.control({ position: 'topleft' });
+titleControl.onAdd = function () {
+  const div = L.DomUtil.create('div', 'map-title');
+  div.innerHTML = '<h1>Veestapel per gemeente</h1><p>CBS Landbouwtelling 2024 — kies een diersoort</p>';
+  return div;
+};
+titleControl.addTo(map);
+
+const metrics = {
+  totaal_dieren: { label: 'Totaal dieren', ramp: ['#edf8e9','#bae4b3','#74c476','#31a354','#006d2c'],
+    breaks: [0, 1562, 18596, 144998, 512703, 4002764] },
+  rund_totaal: { label: 'Runderen', ramp: ['#feedde','#fdbe85','#fd8d3c','#e6550d','#a63603'],
+    breaks: [0, 908, 3117, 7688, 17619, 139266] },
+  varkens: { label: 'Varkens', ramp: ['#fde0ef','#f1b6da','#df65b0','#ce1256','#7a0177'],
+    breaks: [0, 0, 339, 9436, 38347, 650808] },
+  kippen: { label: 'Kippen', ramp: ['#edf8fb','#b2e2e2','#66c2a4','#2ca25f','#006d2c'],
+    breaks: [0, 0, 0, 114699, 405079, 3546932] },
+  geiten: { label: 'Geiten', ramp: ['#f2f0f7','#cbc9e2','#9e9ac8','#756bb1','#54278f'],
+    breaks: [0, 5, 36, 749, 3246, 24522] }
+};
+
+function colorFor(value, metricKey) {
+  const m = metrics[metricKey];
+  const b = m.breaks;
+  for (let i = 1; i < b.length; i++) {
+    if (value <= b[i] || i === b.length - 1) return m.ramp[i - 1];
+  }
+  return m.ramp[m.ramp.length - 1];
+}
+
+function styleFor(feature, metricKey) {
+  const v = feature.properties[metricKey] || 0;
+  return { color: '#666', weight: 0.6, fillColor: colorFor(v, metricKey), fillOpacity: 0.75 };
+}
+
+function popupHtml(p) {
+  return '<div class="popup-table">' +
+    '<b>' + p.statnaam + '</b><br>' +
+    '<b>Runderen:</b> ' + Math.round(p.rund_totaal).toLocaleString('nl-NL') + '<br>' +
+    '<b>Varkens:</b> ' + Math.round(p.varkens).toLocaleString('nl-NL') + '<br>' +
+    '<b>Kippen:</b> ' + Math.round(p.kippen).toLocaleString('nl-NL') + '<br>' +
+    '<b>Geiten:</b> ' + Math.round(p.geiten).toLocaleString('nl-NL') + '<br>' +
+    '<b>Totaal dieren:</b> ' + Math.round(p.totaal_dieren).toLocaleString('nl-NL') + '<br>' +
+    '<b>Bedrijven:</b> ' + Math.round(p.n_bedrijven).toLocaleString('nl-NL') + '<br>' +
+    '<b>Inwoners:</b> ' + Math.round(p.inwoners).toLocaleString('nl-NL') + '<br>' +
+    '<b>Dieren/inwoner:</b> ' + p.dieren_per_inwoner +
+    '</div>';
+}
+
+let currentMetric = 'totaal_dieren';
+let geoLayer = null;
+let legend = null;
+
+function buildLegend(metricKey) {
+  const m = metrics[metricKey];
+  const b = m.breaks;
+  let html = '<h4>' + m.label + '</h4>';
+  for (let i = 0; i < m.ramp.length; i++) {
+    const lo = Math.round(b[i]).toLocaleString('nl-NL');
+    const hi = Math.round(b[i + 1]).toLocaleString('nl-NL');
+    html += '<div><span class="swatch" style="background:' + m.ramp[i] + ';"></span>' + lo + ' – ' + hi + '</div>';
+  }
+  return html;
+}
+
+const legendControl = L.control({ position: 'bottomleft' });
+legendControl.onAdd = function () {
+  const div = L.DomUtil.create('div', 'legend');
+  div.innerHTML = buildLegend(currentMetric);
+  legend = div;
+  return div;
+};
+legendControl.addTo(map);
+
+const metricControl = L.control({ position: 'topright' });
+metricControl.onAdd = function () {
+  const div = L.DomUtil.create('div', 'metric-control');
+  let opts = '';
+  for (const key in metrics) {
+    opts += '<option value="' + key + '"' + (key === currentMetric ? ' selected' : '') + '>' + metrics[key].label + '</option>';
+  }
+  div.innerHTML = '<label>Diersoort: <select id="metric-select">' + opts + '</select></label>';
+  L.DomEvent.disableClickPropagation(div);
+  return div;
+};
+metricControl.addTo(map);
+
+fetch('veestapel.geojson')
+  .then(r => r.json())
+  .then(data => {
+    geoLayer = L.geoJSON(data, {
+      style: f => styleFor(f, currentMetric),
+      onEachFeature: (feature, layer) => layer.bindPopup(popupHtml(feature.properties))
+    }).addTo(map);
+
+    document.getElementById('metric-select').addEventListener('change', function (e) {
+      currentMetric = e.target.value;
+      geoLayer.setStyle(f => styleFor(f, currentMetric));
+      legend.innerHTML = buildLegend(currentMetric);
+    });
+  });
+</script>
+</body>
+</html>
